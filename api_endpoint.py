@@ -7,7 +7,7 @@ from pydantic import BaseModel, create_model
 
 FEATURES = ["Time"] + [f"V{i}" for i in range(1, 29)] + ["Amount"]
 MODEL_VERSION = "fraud-xgb:1.0.0"
-THRESHOLD = 0.076                      # umbral de costo de la Unidad 2 (FN = USD 122, FP = USD 10)
+THRESHOLD = 10 / (10 + 122.21)         # umbral de costo de la U2 = 0,0756 (FN = USD 122,21, FP = USD 10)
 
 pipe = joblib.load("artefactos/fraud_pipeline_v1.joblib")   # preprocesamiento + modelo, un solo artefacto
 log = logging.getLogger("scoring")

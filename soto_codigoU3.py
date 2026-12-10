@@ -35,24 +35,28 @@ HP = dict(n_estimators=400, max_depth=6, learning_rate=0.05, subsample=0.8, cols
 # Pipeline = preprocesamiento + modelo en un único artefacto (el preprocesamiento es la identidad:
 # el XGBoost de la U2 usa las 30 variables crudas, sin escalar). Se deja explícito para producción.
 pipe = Pipeline([('prep', FunctionTransformer(validate=False)), ('clf', XGBClassifier(**HP))])
-pipe.fit(X_tr, y_tr)
+# Igual que en la U2 (sección de calibración y umbral): el modelo de producción se entrena con el sub-train (X_fit)
+# y el conjunto de validación queda libre para verificar el umbral; el test no se toca hasta la evaluación final.
+pipe.fit(X_fit, y_fit)
 model = pipe.named_steps['clf']
 p_te = pipe.predict_proba(X_te)[:, 1]
 RES['base'] = dict(n_test=len(y_te), fraudes_test=int(y_te.sum()), tasa=float(y_te.mean()),
                    auc_roc=roc_auc_score(y_te, p_te), auc_pr=average_precision_score(y_te, p_te))
 print(RES['base'])
 
-# Umbral de costo de la U2: costo FN = USD 122 (fraude no detectado), costo FP = USD 10 (falsa alarma)
-C_FN, C_FP = 122.0, 10.0
-THR_U2 = 0.076
-# Verificación: umbral que minimiza el costo en validación (modelo ajustado solo con X_fit)
-m_chk = XGBClassifier(**HP).fit(X_fit, y_fit)
-pv = m_chk.predict_proba(X_val)[:, 1]
-grid = np.linspace(0.01, 0.99, 197)
+# Umbral de costo de la U2 (regla de Bayes, Elkan 2001): t = C_FP / (C_FP + C_FN)
+C_FN = float(df.loc[df.Class == 1, 'Amount'].mean())   # costo FN = monto promedio de un fraude (USD 122,21)
+C_FP = 10.0                                            # costo FP = supuesto del equipo (USD 10)
+THR_U2 = C_FP / (C_FP + C_FN)                          # = 0,0756
+RES['C_FN'] = C_FN; RES['C_FP'] = C_FP
+# Verificación en validación (el modelo no vio X_val): umbral que minimiza el costo empírico
+pv = pipe.predict_proba(X_val)[:, 1]
+grid = np.linspace(0.005, 0.99, 198)
 cost_v = [C_FN * ((pv < t) & (y_val == 1)).sum() + C_FP * ((pv >= t) & (y_val == 0)).sum() for t in grid]
 RES['thr_val_check'] = float(grid[int(np.argmin(cost_v))])
 RES['thr_u2'] = THR_U2
-print('Umbral óptimo recalculado en validación:', RES['thr_val_check'], '| umbral U2 usado:', THR_U2)
+RES['n_fit'] = len(y_fit); RES['n_val'] = len(y_val); RES['n_train'] = len(y_tr); RES['fraudes_fit'] = int(y_fit.sum())
+print('Umbral óptimo empírico en validación:', RES['thr_val_check'], '| umbral de costo (U2):', THR_U2)
 
 # %% 2. Evaluación integral y análisis de error por segmento
 def cm_stats(yt, p, t):
@@ -122,7 +126,8 @@ ice = disp.pd_results[0]['individual'][0]          # (n_ice, n_grid)
 RES['ice'] = dict(var=top, sd_media_entre_curvas=float(ice.std(axis=0).mean()),
                   rango_pdp=float(np.ptp(disp.pd_results[0]['average'][0])),
                   pct_curvas_monotonas_decrec=float(np.mean(np.all(np.diff(ice, axis=1) <= 1e-6, axis=1))),
-                  pct_curvas_planas=float(np.mean(np.ptp(ice, axis=1) < 0.01)))
+                  pct_curvas_planas=float(np.mean(np.ptp(ice, axis=1) < 0.01)),
+                  pct_efecto_fuerte=float(np.mean(np.ptp(ice, axis=1) > 0.2)))
 print(RES['ice'])
 
 # %% 4. SHAP (TreeExplainer)
